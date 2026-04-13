@@ -134,28 +134,23 @@ public func assertMacroExpansion(
     indentationWidth: indentationWidth,
     buildConfiguration: buildConfiguration,
     failureHandler: {
-      #if canImport(Testing)
-      // Record a Swift Testing issue.
-      Issue.record(
-        Comment(rawValue: $0.message),
-        sourceLocation: .init(
-          fileID: $0.location.fileID,
-          filePath: $0.location.filePath,
-          line: $0.location.line,
-          column: $0.location.column
-        )
-      )
-      #endif
-
-#if compiler(<6.4)
-      // Record an XCTest failure.
-      //
-      // Only do this in pre-6.4 toolchains. In 6.4 and later toolchains,
-      // ST-0021: Targeted Interoperability between Swift Testing and XCTest
-      // means that the call to `Issue.record()` above will be propagated to
-      // XCTest as well.
-      XCTFail($0.message, file: $0.location.staticFilePath, line: $0.location.unsignedLine)
+      if shouldUseSwiftTesting {
+#if canImport(Testing)
+          // Record a Swift Testing issue.
+          Issue.record(
+            Comment(rawValue: $0.message),
+            sourceLocation: .init(
+              fileID: $0.location.fileID,
+              filePath: $0.location.filePath,
+              line: $0.location.line,
+              column: $0.location.column
+            )
+          )
 #endif
+      } else {
+        // Record an XCTest failure.
+        XCTFail($0.message, file: $0.location.staticFilePath, line: $0.location.unsignedLine)
+      }
     },
     fileID: fileID,
     filePath: file,
@@ -163,3 +158,41 @@ public func assertMacroExpansion(
     column: column
   )
 }
+
+/// Whether failures should be recorded using Swift Testing instead of XCTest.
+///
+/// This takes advantage of ST-0021 when possible.
+private var shouldUseSwiftTesting: Bool {
+#if canImport(Testing)
+#if compiler(>=6.4)
+  // If interop is known to be enabled at a high enough mode, use Swift Testing
+  // since we can be confident it will apply to XCTest as well.
+  if isSwiftTestingInteropEnabled {
+    return true
+  }
+#endif
+
+  // Interop may be in "limited" or "none" mode. The only way to confidently
+  // know we should use Swift Testing is if one of its tests is currently
+  // running in this task. Note: this means usages within a detached task during
+  // a Swift Testing test will unnecessarily use XCTest to record the issue, and
+  // since the interop mode is not ≥ complete, such an issue will not cause the
+  // Swift Testing test to be marked as a failure. This is unavoidable currently,
+  // and means in practice, all usages of this API from Swift Testing tests
+  // should be from non-detached tasks or else failures will be recorded only as
+  // warnings.
+  return Test.current != nil
+#else
+  return false
+#endif
+}
+
+#if compiler(>=6.4)
+/// Whether Swift Testing and XCTest interoperability is enabled with a high
+/// enough mode that if a Swift Testing issue is recorded, it will cause the
+/// current XCTest to fail.
+private let isSwiftTestingInteropEnabled: Bool = {
+  let interopMode = ProcessInfo.processInfo.environment["SWIFT_TESTING_XCTEST_INTEROP_MODE"]
+  return interopMode == "complete" || interopMode == "strict"
+}()
+#endif
